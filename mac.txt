@@ -5,7 +5,7 @@ otrujjah_setup() {
 # SSH on: key only, this account only, office network only, the key ends by itself on the date below. No files leave the Mac.
 # Undo at any time: open "/Library/Application Support/Otrujjah/remove.command"
 set -u
-PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet'; URL=http://192.168.1.113:8765; SUBNET=192.168.1.0/24; EXPIRES=2026-12-31; CONSENT=2026-12-01; SHARE=0; TEAMS=(Management Sales 'Customer Success' Production Media Marketing Tech)
+PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet'; URL=http://192.168.1.113:8765; SUBNET=192.168.1.0/24; EXPIRES=2026-12-31; CONSENT=2026-12-01-wiki; ASKWIKI='Media|Marketing'; ASKCHATS=''; TEAMS=(Management Sales 'Customer Success' Production Media Marketing Tech)
 R="${OTJ_ROOT:-}"; H="${OTJ_HOME:-$HOME}"; SSHD="${OTJ_SSHD:-/usr/sbin/sshd}"
 DIR="$R/Library/Application Support/Otrujjah"; CONF="$R/etc/ssh/sshd_config.d/000-otrujjah.conf"
 
@@ -135,11 +135,14 @@ sudo -v || { echo "This account is not an admin on this Mac. Nothing was changed
 ( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) & keep=$!; trap 'kill $keep 2>/dev/null' EXIT
 facts; identity; hk=""; err=""; remote=false; chats=false; wiki=false; share="[]"
 agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $EXPIRES. الدخول ده تقنيًا يقدر يوصل لملفات الحساب، ومش هيتفتح غير اللي وافقت عليه. أقدر ألغي في أي وقت." "Allow IT to reach this Mac remotely for setup until $EXPIRES?" && remote=true
-if [ "$SHARE" = 1 ]; then
-  if agree "اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما حد يشوفها." "Optional: share work chats that I tick myself?"; then
+asked() { case "|$1|" in *"|$team|"*) return 0;; esac; return 1; }   # is this team asked yet?
+if asked "$ASKCHATS"; then
+  if agree "اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها." "Optional: share work chats that I tick myself?"; then
     chats=true; share="[$(pick_chats | LC_ALL=C grep -E '^[0-9a-f-]{36}$' | sed 's/.*/"&"/' | paste -sd, -)]"
   fi
-  if agree "اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك (هختار الفولدر)." "Optional: share a work wiki folder that I choose?"; then
+fi
+if asked "$ASKWIKI"; then
+  if agree "اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك لبناء ويكي الفريق (هختار الفولدر بنفسي). هتتاخد صفحات النص بس، وتتنضّف من الأرقام والباسوردات، وتتحلل بـ Claude (سيرفرات بره مصر)، وهراجع اللي طلع منها قبل ما الفريق يشوفه." "Optional: share a work wiki folder that I choose?"; then
     w="$(osascript -e 'POSIX path of (choose folder with prompt "اختار فولدر ويكي الشغل")' 2>/dev/null)"
     [ -n "$w" ] && copy_wiki "$w" && wiki=true
   fi

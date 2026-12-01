@@ -4,7 +4,7 @@
 # Undo at any time: C:\ProgramData\Otrujjah\Remove.cmd
 $ErrorActionPreference = 'Stop'
 $K = ConvertFrom-Json @'
-{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01", "askShare": false, "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
+{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-wiki", "askWiki": ["Media", "Marketing"], "askChats": [], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
 '@
 function Save-Json($obj, $path) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
@@ -171,8 +171,8 @@ function Agree($text) {   # Arabic window; No is the default
 }
 Write-Host ''; Write-Host 'Please answer the window that opens now.'
 $remoteOk = Agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $($K.expires). الدخول ده تقنيًا يقدر يوصل لملفات الجهاز، ومش هيتفتح غير اللي وافقت عليه."
-$chatsOk = $K.askShare -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما حد يشوفها.')
-$wikiOk = $K.askShare -and (Agree 'اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك (هختار الفولدر).')
+$chatsOk = ($K.askChats -contains $who.team) -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها.')
+$wikiOk = ($K.askWiki -contains $who.team) -and (Agree 'اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك لبناء ويكي الفريق (هختار الفولدر بنفسي). هتتاخد صفحات النص بس، وتتنضّف من الأرقام والباسوردات، وتتحلل بـ Claude (سيرفرات بره مصر)، وهراجع اللي طلع منها قبل ما الفريق يشوفه.')
 
 $share = @()
 if ($chatsOk) {
