@@ -1,0 +1,160 @@
+#!/bin/bash
+otrujjah_setup() {
+# Otrujjah IT: sets up one Mac, with its owner sitting there. (macOS 12 or newer, nothing else needed)
+# 1. Asks for this Mac's admin password.  2. Asks who the owner is and what they allow.  3. Gives the Mac its own ID.  4. Turns
+# SSH on: key only, this account only, office network only, the key ends by itself on the date below. No files leave the Mac.
+# Undo at any time: open "/Library/Application Support/Otrujjah/remove.command"
+set -u
+PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet'; URL=http://192.168.1.113:8765; SUBNET=192.168.1.0/24; EXPIRES=2026-12-31; CONSENT=2026-12-01; SHARE=0; TEAMS=(Management Sales 'Customer Success' Production Media Marketing Tech)
+R="${OTJ_ROOT:-}"; H="${OTJ_HOME:-$HOME}"; SSHD="${OTJ_SSHD:-/usr/sbin/sshd}"
+DIR="$R/Library/Application Support/Otrujjah"; CONF="$R/etc/ssh/sshd_config.d/000-otrujjah.conf"
+
+# ---------------------------------------------------------------- questions
+ask() {  # ask <variable> <question> <pattern> <what is accepted>; keeps asking until it fits
+  local a
+  while :; do
+    printf '\n%s\n> ' "$2"; IFS= read -r a || { echo "Cancelled. Nothing was changed."; exit 1; }
+    a="$(printf '%s' "$a" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')"
+    if printf '%s\n' "$a" | LC_ALL=C grep -Eq "$3"; then eval "$1=\$a"; return; fi
+    echo "  Please write: $4"
+  done
+}
+choose() {  # choose <variable> <question> <option>...
+  local v="$1" q="$2" i a; shift 2; echo; echo "$q"; i=1; for a in "$@"; do echo "  $i) $a"; i=$((i + 1)); done
+  while :; do printf '> '; IFS= read -r a || { echo "Cancelled. Nothing was changed."; exit 1; }
+    case "$a" in ''|*[!0-9]*) ;; *) [ "$a" -ge 1 ] && [ "$a" -le $# ] && { eval "$v=\${$a}"; return; } ;; esac
+    echo "  Type a number from 1 to $#"
+  done
+}
+NAME_RE='^[A-Za-z]+([ .-]+[A-Za-z]+)+$'
+identity() {
+  echo; echo "Otrujjah: who does this Mac belong to? (English letters)"
+  while :; do
+    ask name   "1/9  Full name, first and last" "$NAME_RE" "first and last name in English letters, like Sara Ahmed"
+    ask mobile "2/9  Last 4 digits of your mobile number" '^[0-9]{4}$' "4 digits, like 4821"
+    choose team "3/9  Your team" "${TEAMS[@]}"
+    ask title  "4/9  Job title" '^[A-Za-z][A-Za-z0-9 &/.,()-]{1,40}$' "like Video Editor"
+    choose level "5/9  Your level" Management Head Senior Junior
+    ask boss   "6/9  Your direct manager, first and last name (Enter if none)" '^$|^[A-Za-z]+([ .-]+[A-Za-z]+)+$' "first and last name, or just Enter"
+    ask label  "7/9  A short name for THIS device, different from your others" '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,30}$' "like Media Mac 1"
+    choose kind "8/9  Who owns this device?" Company Personal
+    choose sharedq "9/9  Does anyone else use this same Mac account?" No Yes
+    cat <<EOT
+
+  Name      $name  (mobile ...$mobile)
+  Team      $team, $title, $level
+  Manager   ${boss:--}
+  Device    $label  ($kind, shared account: $sharedq)
+  Mac       $model, serial $serial, account $acct
+EOT
+    choose right "Is everything right?" "Yes" "No, start again"
+    [ "$right" = Yes ] && break
+  done
+  [ "$sharedq" = Yes ] && shared=true || shared=false
+}
+facts() {
+  acct="$(id -un)"; sid="$(dscl . -read "/Users/$acct" GeneratedUID | awk '{print $2}')"
+  serial="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformSerialNumber/{print $4}' | LC_ALL=C tr -cd 'A-Za-z0-9')"
+  model="$(sysctl -n hw.model | LC_ALL=C tr -cd 'A-Za-z0-9,. -')"; os="macOS $(sw_vers -productVersion)"
+  hostn="$(scutil --get LocalHostName 2>/dev/null | LC_ALL=C tr -cd 'A-Za-z0-9-' | cut -c1-63)"; [ -n "$hostn" ] || hostn=Mac
+}
+slug() { printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z]+/-/g; s/^-+//; s/-+$//'; }
+code() {  # code <ssh identity or serial> <account id>: 8 letters, the same rule as fleet.py
+  local h i abc=ABCDEFGHJKMNPQRSTVWXYZ23456789AB; h="$(printf '%s|%s' "$1" "$2" | shasum -a 256)"
+  for i in 0 2 4 6 8 10 12 14; do printf '%s' "${abc:$((16#${h:$i:2} % 32)):1}"; done
+}
+agree() {  # agree "<Arabic>" "<English>": in the Terminal, No is first
+  local r; echo; echo "$1"; choose r "$2" "No   لا" "Yes  أوافق"; [ "${r%% *}" = Yes ]
+}
+pick_chats() {  # prints the ids the person ticked, one per line
+  OTJ_H="$H" osascript -l JavaScript <<'EOT' 2>/dev/null
+ObjC.import('Foundation'); ObjC.import('stdlib');
+const app = Application.currentApplication(); app.includeStandardAdditions = true;
+const H = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('OTJ_H')), fm = $.NSFileManager.defaultManager;
+const ls = p => { const a = fm.contentsOfDirectoryAtPathError(p, null); return a.isNil() ? [] : ObjC.deepUnwrap(a); };
+const text = (p, max) => { const h = $.NSFileHandle.fileHandleForReadingAtPath(p); if (h.isNil()) return ''; let d = h.readDataOfLength(max); h.closeFile;
+  for (let i = 0; i < 4; i++) { const s = $.NSString.alloc.initWithDataEncoding(d.subdataWithRange($.NSMakeRange(0, Math.max(0, d.length - i))), 4); if (!s.isNil()) return ObjC.unwrap(s); } return ''; };
+const titles = {}, A = H + '/Library/Application Support/Claude/claude-code-sessions';
+for (const a of ls(A)) for (const b of ls(A + '/' + a)) for (const f of ls(A + '/' + a + '/' + b)) if (/^local_.*\.json$/.test(f)) { try { const j = JSON.parse(text(`${A}/${a}/${b}/${f}`, 4e6)); if (j.cliSessionId && j.title) titles[j.cliSessionId] = j.title; } catch (e) {} }
+function first(p) { for (const l of text(p, 300000).split('\n')) { if (!l.includes('"type":"user"')) continue; try { const d = JSON.parse(l); if (d.isMeta) continue; let c = d.message.content; if (typeof c !== 'string') c = (c.find(x => x.type === 'text') || {}).text; if (c && c[0] !== '<') return c.replace(/\s+/g, ' ').slice(0, 80); } catch (e) {} } return '(no title)'; }
+const P = H + '/.claude/projects', L = [];
+for (const d of ls(P)) for (const f of ls(P + '/' + d)) { const m = f.match(/^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/); if (!m) continue;
+  const t = fm.attributesOfItemAtPathError(`${P}/${d}/${f}`, null).objectForKey('NSFileModificationDate').timeIntervalSince1970; L.push({ id: m[1], t, title: titles[m[1]] || first(`${P}/${d}/${f}`) }); }
+L.sort((a, b) => b.t - a.t);
+const rows = L.map((x, i) => `${i + 1}.  ${new Date(x.t * 1000).toISOString().slice(0, 10)}   ${x.title}`);
+let out = '';
+if (rows.length) { const r = $.getenv('OTJ_PICK') ? $.getenv('OTJ_PICK').split(',').map(n => rows[n - 1]) : app.chooseFromList(rows, { withTitle: 'Otrujjah', withPrompt: 'علّم على محادثات الشغل بس (Cmd + ضغطة لأكتر من واحدة)', multipleSelectionsAllowed: true, emptySelectionAllowed: true });
+  if (r) out = r.map(x => L[parseInt(x) - 1].id).join('\n'); }
+out;
+EOT
+}
+copy_wiki() {  # a copy of the .md pages only, kept in this account: over SSH macOS hides Desktop and Documents
+  rm -rf "$H/.otrujjah-team/wiki"; mkdir -p "$H/.otrujjah-team/wiki"
+  ( cd "$1" && find . -type d \( -name .git -o -name .claude -o -name .obsidian -o -name node_modules -o -name _local -o -name raw \) -prune -o -type f -name '*.md' -size -4096 -print0 | cpio -0pdm "$H/.otrujjah-team/wiki" 2>/dev/null )
+}
+setup_ssh() {  # sets hk, or err
+  echo; echo "Turning on remote access..."
+  sudo mkdir -p "$DIR/devices"
+  if [ ! -f "$DIR/before" ]; then
+    { launchctl print system/com.openssh.sshd >/dev/null 2>&1 && echo "ssh=on" || echo "ssh=off"; } | sudo tee "$DIR/before" >/dev/null
+  fi
+  sudo tee "$DIR/remove.command" >/dev/null <<'EOT'
+#!/bin/bash
+# Turns off what the Otrujjah command turned on, on this Mac.
+D="/Library/Application Support/Otrujjah"; echo "Removing Otrujjah remote access from this Mac..."
+sudo rm -f /etc/ssh/sshd_config.d/000-otrujjah.conf; sudo rm -rf "$D/devices"
+[ -f "$HOME/.ssh/authorized_keys" ] && { grep -v 'otrujjah-fleet$' "$HOME/.ssh/authorized_keys" > "$HOME/.ssh/ak.new"; mv "$HOME/.ssh/ak.new" "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"; }
+rm -rf "$HOME/.otrujjah-team/device.json" "$HOME/.otrujjah-team/wiki"
+if grep -q ssh=off "$D/before" 2>/dev/null; then sudo launchctl bootout system/com.openssh.sshd 2>/dev/null; sudo launchctl disable system/com.openssh.sshd; nc -z -w 2 localhost 22 && echo "Also turn Remote Login off in System Settings > General > Sharing."; fi
+echo "Done."
+EOT
+  sudo chmod 755 "$DIR/remove.command"
+  sudo ssh-keygen -A >/dev/null 2>&1
+  local users; users="$( { [ -f "$CONF" ] && sed -n 's/^AllowUsers //p' "$CONF" | tr ' ' '\n'; echo "$acct@$SUBNET"; } | grep . | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  printf '# Otrujjah: remove with remove.command\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowTcpForwarding no\nAllowAgentForwarding no\nAllowUsers %s\n' "$users" | sudo tee "$CONF" >/dev/null
+  if ! sudo "$SSHD" -t; then sudo rm -f "$CONF"; err="SSH settings were not accepted; removed again"; return; fi
+  if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then sudo dseditgroup -o edit -a "$acct" -t user com.apple.access_ssh; fi
+  mkdir -p "$H/.ssh"; chmod 700 "$H/.ssh"; touch "$H/.ssh/authorized_keys"
+  { grep -v 'otrujjah-fleet$' "$H/.ssh/authorized_keys"; printf 'from="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,expiry-time="%s" %s\n' "$SUBNET" "$(printf '%s' "$EXPIRES" | tr -d -)" "$PUB"; } > "$H/.ssh/authorized_keys.new"
+  mv "$H/.ssh/authorized_keys.new" "$H/.ssh/authorized_keys"; chmod 600 "$H/.ssh/authorized_keys"
+  sudo launchctl enable system/com.openssh.sshd 2>/dev/null; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null
+  sleep 1; nc -z -w 2 localhost 22 2>/dev/null || { sudo systemsetup -f -setremotelogin on >/dev/null 2>&1; sleep 2; }
+  if ! nc -z -w 2 localhost 22 2>/dev/null; then
+    echo "macOS wants this done by hand: System Settings > General > Sharing > Remote Login: ON. Then press Enter here."
+    open 'x-apple.systempreferences:com.apple.Sharing-Settings.extension' 2>/dev/null; IFS= read -r _
+    nc -z -w 2 localhost 22 2>/dev/null || { err="Remote Login is still off"; return; }
+  fi
+  hk="$(awk '{print $2}' "$R/etc/ssh/ssh_host_ed25519_key.pub")"
+}
+[ "${OTJ_LIB:-}" = 1 ] && return 0
+
+# ---------------------------------------------------------------- run
+[ "$(id -u)" -ne 0 ] || { echo "Run it as the owner's own account, without sudo."; exit 1; }
+echo; echo "Type this Mac's own login password (nothing shows while you type; it stays on this Mac):"
+sudo -v || { echo "This account is not an admin on this Mac. Nothing was changed."; exit 1; }
+( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) & keep=$!; trap 'kill $keep 2>/dev/null' EXIT
+facts; identity; hk=""; err=""; remote=false; chats=false; wiki=false; share="[]"
+agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $EXPIRES. الدخول ده تقنيًا يقدر يوصل لملفات الحساب، ومش هيتفتح غير اللي وافقت عليه. أقدر ألغي في أي وقت." "Allow IT to reach this Mac remotely for setup until $EXPIRES?" && remote=true
+if [ "$SHARE" = 1 ]; then
+  if agree "اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما حد يشوفها." "Optional: share work chats that I tick myself?"; then
+    chats=true; share="[$(pick_chats | LC_ALL=C grep -E '^[0-9a-f-]{36}$' | sed 's/.*/"&"/' | paste -sd, -)]"
+  fi
+  if agree "اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك (هختار الفولدر)." "Optional: share a work wiki folder that I choose?"; then
+    w="$(osascript -e 'POSIX path of (choose folder with prompt "اختار فولدر ويكي الشغل")' 2>/dev/null)"
+    [ -n "$w" ] && copy_wiki "$w" && wiki=true
+  fi
+fi
+[ "$remote" = true ] && setup_ssh
+idkey="${hk:-$serial-$sid}"; id="$(slug "$team")-$(slug "$name")-$(code "$idkey" "$sid")"; person="$(slug "$name")-$mobile"; at="$(date +%Y-%m-%dT%H:%M:%S)"
+hkj="[]"; [ -n "$hk" ] && hkj="[\"ssh-ed25519\",\"$hk\"]"
+err="$(printf '%s' "$err" | LC_ALL=C tr -cd 'A-Za-z0-9 .,;:-')"
+consent="{\"at\":\"$at\",\"text\":\"$CONSENT\",\"remote\":$remote,\"chats\":$chats,\"wiki\":$wiki}"
+rec="{\"v\":3,\"platform\":\"mac\",\"id\":\"$id\",\"person\":\"$person\",\"name\":\"$name\",\"mobile4\":\"$mobile\",\"team\":\"$team\",\"title\":\"$title\",\"level\":\"$level\",\"reportsTo\":\"$boss\",\"label\":\"$label\",\"kind\":\"$kind\",\"shared\":$shared,\"host\":\"$hostn\",\"user\":\"$acct\",\"sid\":\"$sid\",\"serial\":\"$serial\",\"model\":\"$model\",\"os\":\"$os\",\"admin\":true,\"consent\":$consent,\"hostkey\":$hkj,\"idkey\":\"$idkey\",\"sshExpires\":\"$EXPIRES\",\"error\":\"$err\"}"
+mkdir -p "$H/.otrujjah-team"; chmod 700 "$H/.otrujjah-team"
+printf '{"id":"%s","consent":%s,"share":%s,"wikiPath":""}\n' "$id" "$consent" "$share" > "$H/.otrujjah-team/device.json"
+[ -z "$hk" ] || printf '%s\n' "$rec" | sudo tee "$DIR/devices/$sid.json" >/dev/null
+if printf '%s' "$rec" | curl -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- "$URL/e" >/dev/null; then sent="sent to IT"
+else printf '%s' "$rec" > "$H/Desktop/$id.json"; sent="could not reach the IT Mac: send IT the file $id.json from the Desktop"; fi
+printf '\n  %s\n  %s\n' "$id" "$sent"; [ -z "$err" ] || echo "  Remote access did not start: $err"
+}
+otrujjah_setup

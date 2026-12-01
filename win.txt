@@ -1,0 +1,238 @@
+# Otrujjah IT: sets up one Windows 10/11 PC, with its owner sitting there. Nothing else needed.
+# 1. Asks who the owner is.  2. The owner decides what they allow.  3. The device gets its own ID with their name.
+# 4. SSH is turned on: key only, office network only, ends by itself on the date below. No files leave the PC.
+# Undo at any time: C:\ProgramData\Otrujjah\Remove.cmd
+$ErrorActionPreference = 'Stop'
+$K = ConvertFrom-Json @'
+{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01", "askShare": false, "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
+'@
+function Save-Json($obj, $path) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+  [IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+}
+function Read-Json($path) { [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
+
+# The person's own main chats: id, date, size, title. Subagent logs are skipped.
+function Get-Chats($userHome, $appData) {
+  $titles = @{}
+  foreach ($root in @("$appData\Claude\claude-code-sessions") + @(Get-Item "$userHome\AppData\Local\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code-sessions" -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+    if (-not (Test-Path $root)) { continue }
+    Get-ChildItem $root -Recurse -Filter 'local_*.json' -ErrorAction SilentlyContinue | ForEach-Object {
+      try { $j = Read-Json $_.FullName; if ($j.cliSessionId -and $j.title) { $titles[$j.cliSessionId] = $j.title } } catch {}
+    }
+  }
+  $projects = "$userHome\.claude\projects"
+  if (-not (Test-Path $projects)) { return @() }
+  Get-ChildItem $projects -Directory | ForEach-Object { Get-ChildItem $_.FullName -File -Filter '*.jsonl' } |
+    Where-Object { $_.BaseName -match '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' } | Sort-Object LastWriteTime -Descending | ForEach-Object {
+      $t = $titles[$_.BaseName]
+      if (-not $t) { $t = First-Prompt $_.FullName }
+      [pscustomobject]@{ id = $_.BaseName; date = $_.LastWriteTime.ToString('yyyy-MM-dd'); kb = [int]($_.Length / 1kb); title = $t }
+    }
+}
+function First-Prompt($file) {
+  $fs = New-Object IO.FileStream($file, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+  try {
+    for ($i = 0; $i -lt 60; $i++) {
+      $l = $r.ReadLine(); if ($null -eq $l) { break }
+      if ($l -notmatch '"type":"user"' -or $l.Length -gt 200000) { continue }
+      try { $d = $l | ConvertFrom-Json } catch { continue }
+      if ($d.isMeta) { continue }
+      $c = $d.message.content; if ($c -isnot [string]) { $c = ($c | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text }
+      if ($c -and -not $c.StartsWith('<')) { $c = ($c -replace '\s+', ' ').Trim(); return $c.Substring(0, [Math]::Min(80, $c.Length)) }
+    }
+  } finally { $r.Dispose() }
+  '(no title)'
+}
+# Folders that look like an LLM wiki: index.md + log.md together, not inside node_modules and the like.
+function Get-Wikis($userHome) {
+  $out = @()
+  foreach ($base in 'Desktop','Documents','OneDrive','') {
+    $b = Join-Path $userHome $base; if (-not (Test-Path $b)) { continue }
+    $depth = 4; if ($base -eq '') { $depth = 2 }
+    Get-ChildItem $b -Recurse -Depth $depth -File -Filter 'index.md' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -notmatch '\\(node_modules|AppData|\.git|\.claude)\\' -and (Test-Path (Join-Path $_.DirectoryName 'log.md')) } |
+      ForEach-Object { $out += $_.DirectoryName }
+  }
+  $out | Sort-Object -Unique
+}
+# The person signed in at the screen (not always the admin who approved the window).
+function Get-Person($session = [Diagnostics.Process]::GetCurrentProcess().SessionId) {
+  $p = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" | Select-Object -First 1
+  if (-not $p) { throw 'nobody is signed in at the screen' }
+  $sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid
+  $h = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+  $adm = [bool](Get-CimInstance Win32_Group -Filter "SID='S-1-5-32-544'" | Get-CimAssociatedInstance -ResultClassName Win32_UserAccount | Where-Object { $_.SID -eq $sid })
+  [pscustomobject]@{ user = (Invoke-CimMethod -InputObject $p -MethodName GetOwner).User; sid = $sid; home = $h; admin = $adm }
+}
+# The device's own ID: team-name-code. The code comes from this device's SSH identity and this Windows account, so no two are the same.
+function Get-DeviceId($team, $name, $hostkey, $sid) {
+  $h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$hostkey|$sid"))
+  $abc = 'ABCDEFGHJKMNPQRSTVWXYZ23456789AB'.Substring(0, 32); $code = ''
+  for ($i = 0; $i -lt 8; $i++) { $code += $abc[$h[$i] % 32] }
+  $slug = { param($s) ($s.ToLower() -replace '[^a-z]+', '-').Trim('-') }
+  "$(& $slug $team)-$(& $slug $name)-$code"
+}
+
+# ---- pure text edits (tested without touching a real server)
+$B = '# OTRUJJAH-FLEET begin'; $E = '# OTRUJJAH-FLEET end'
+function Edit-SshdConfig([string]$text) {   # ours goes first: sshd keeps the first value it reads
+  $clean = [regex]::Replace($text, "(?s)$([regex]::Escape($B)).*?$([regex]::Escape($E))\r?\n?", '')
+  "$B`r`nPubkeyAuthentication yes`r`nPasswordAuthentication no`r`nAllowTcpForwarding no`r`nAllowAgentForwarding no`r`n$E`r`n$clean"
+}
+function Edit-Keys([string]$text, [string]$line) {  # replace our old line, keep everyone else's
+  $keep = @($text -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch 'otrujjah-fleet\s*$' })
+  (($keep + $line) -join "`r`n") + "`r`n"
+}
+
+function Ask($question, $pattern, $hint) {   # keeps asking until it fits
+  while ($true) {
+    Write-Host ''; Write-Host $question -ForegroundColor Cyan; $a = Read-Host '>'
+    if ($null -eq $a) { throw 'cancelled' }
+    $a = ($a -replace '\s+', ' ').Trim(); if ($a -cmatch $pattern) { return $a }
+    Write-Host "  Please write: $hint" -ForegroundColor Yellow
+  }
+}
+function Choose($question, $options) {
+  Write-Host ''; Write-Host $question -ForegroundColor Cyan; for ($i = 0; $i -lt $options.Count; $i++) { Write-Host "  $($i + 1)) $($options[$i])" }
+  while ($true) {
+    $a = Read-Host '>'; if ($null -eq $a) { throw 'cancelled' }
+    if ($a -match '^\d{1,2}$' -and [int]$a -ge 1 -and [int]$a -le $options.Count) { return $options[[int]$a - 1] }
+    Write-Host "  Type a number from 1 to $($options.Count)" -ForegroundColor Yellow
+  }
+}
+function Get-Identity($me, $pc) {
+  $full = '^[A-Za-z]+([ .-]+[A-Za-z]+)+$'
+  Write-Host ''; Write-Host 'Otrujjah: who does this PC belong to? (English letters)'
+  while ($true) {
+    $n = [pscustomobject]@{
+      name = Ask '1/9  Full name, first and last' $full 'first and last name in English letters, like Sara Ahmed'
+      mobile4 = Ask '2/9  Last 4 digits of your mobile number' '^[0-9]{4}$' '4 digits, like 4821'
+      team = Choose '3/9  Your team' $K.teams
+      title = Ask '4/9  Job title' '^[A-Za-z][A-Za-z0-9 &/.,()-]{1,40}$' 'like Video Editor'
+      level = Choose '5/9  Your level' @('Management', 'Head', 'Senior', 'Junior')
+      reportsTo = Ask '6/9  Your direct manager, first and last name (Enter if none)' '^$|^[A-Za-z]+([ .-]+[A-Za-z]+)+$' 'first and last name, or just Enter'
+      label = Ask '7/9  A short name for THIS device, different from your others' '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,30}$' 'like Media PC 1'
+      kind = Choose '8/9  Who owns this device?' @('Company', 'Personal')
+      shared = (Choose '9/9  Does anyone else use this same Windows account?' @('No', 'Yes')) -eq 'Yes'
+    }
+    Write-Host ''; Write-Host "  Name      $($n.name)  (mobile ...$($n.mobile4))"; Write-Host "  Team      $($n.team), $($n.title), $($n.level)"; Write-Host "  Manager   $($n.reportsTo)"
+    Write-Host "  Device    $($n.label)  ($($n.kind), shared account: $($n.shared))"; Write-Host "  PC        $($pc.model), serial $($pc.serial), account $($me.user)"
+    if ((Choose 'Is everything right?' @('Yes', 'No, start again')) -eq 'Yes') { return $n }
+  }
+}
+function Get-Machine {
+  $ok = { param($t, $max) $t = ("$t" -replace '[^A-Za-z0-9 ._/-]', '').Trim(); $t.Substring(0, [Math]::Min($max, $t.Length)) }
+  [pscustomobject]@{ serial = & $ok (Get-CimInstance Win32_BIOS).SerialNumber 60; model = & $ok (Get-CimInstance Win32_ComputerSystem).Model 60 }
+}
+function Get-Person4($name, $m4) { (($name.ToLower() -replace '[^a-z]+', '-').Trim('-')) + "-$m4" }
+
+if ($global:OtjLib) { return }
+
+# ---------------------------------------------------------------- run
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -or $PSVersionTable.PSEdition -eq 'Core') {   # opens its own admin window
+  try { Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "[Net.ServicePointManager]::SecurityProtocol='Tls12';irm $($K.site)/win.txt | iex"; Write-Host 'Continue in the new window.' }
+  catch { Write-Host 'Admin was refused. Nothing was changed.' -ForegroundColor Red }
+  return
+}
+$me = Get-Person
+$dir = "$env:ProgramData\Otrujjah"; $record = "$dir\devices\$($me.sid).json"; $choices = "$($me.home)\.otrujjah-team\device.json"
+$pc = Get-Machine
+try { $who = Get-Identity $me $pc } catch { Write-Host 'Cancelled. Nothing was changed.'; return }
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$top = New-Object Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }; $top.Show()
+function Agree($text) {   # Arabic window; No is the default
+  [Windows.Forms.MessageBox]::Show($top, $text, 'Otrujjah', 'YesNo', 'Question', 'Button2', ([Windows.Forms.MessageBoxOptions]::RightAlign -bor [Windows.Forms.MessageBoxOptions]::RtlReading)) -eq 'Yes'
+}
+Write-Host ''; Write-Host 'Please answer the window that opens now.'
+$remoteOk = Agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $($K.expires). الدخول ده تقنيًا يقدر يوصل لملفات الجهاز، ومش هيتفتح غير اللي وافقت عليه."
+$chatsOk = $K.askShare -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما حد يشوفها.')
+$wikiOk = $K.askShare -and (Agree 'اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك (هختار الفولدر).')
+
+$share = @()
+if ($chatsOk) {
+  $chats = @(Get-Chats $me.home "$($me.home)\AppData\Roaming")
+  if ($chats.Count) {
+    $g = New-Object Windows.Forms.Form -Property @{ Text = 'اختار محادثات الشغل بس'; Width = 760; Height = 620; StartPosition = 'CenterScreen'; TopMost = $true; Font = (New-Object Drawing.Font 'Segoe UI', 10) }
+    $list = New-Object Windows.Forms.CheckedListBox -Property @{ Left = 10; Top = 10; Width = 720; Height = 510; CheckOnClick = $true; HorizontalScrollbar = $true }
+    $chats | ForEach-Object { [void]$list.Items.Add("$($_.date)   $($_.title)   ($($_.kb) KB)") }
+    $g.Controls.AddRange(@($list, (New-Object Windows.Forms.Button -Property @{ Text = 'تم'; Left = 10; Top = 532; Width = 120; Height = 34; DialogResult = 'OK' })))
+    if ($g.ShowDialog() -eq 'OK') { $share = @($list.CheckedIndices | ForEach-Object { $chats[$_].id }) }
+  } else { [void][Windows.Forms.MessageBox]::Show('مفيش محادثات Claude Code على الجهاز ده') }
+}
+$wiki = ''
+if ($wikiOk) {
+  $found = @(Get-Wikis $me.home)
+  $dlg = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'اختار فولدر ويكي الشغل' }; if ($found.Count) { $dlg.SelectedPath = $found[0] }
+  if ($dlg.ShowDialog() -eq 'OK') { $wiki = $dlg.SelectedPath }
+}
+
+# C:\ProgramData\Otrujjah: only admins can change it, so the ID can't be edited by accident
+New-Item -ItemType Directory -Force -Path "$dir\devices" | Out-Null
+& icacls.exe $dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+$err = ''; $hk = @()
+$firstTime = -not (Test-Path "$dir\before.json")
+if ($firstTime) {
+  $os = Get-CimInstance Win32_OperatingSystem
+  Save-Json ([pscustomobject]@{ sshd = [bool](Get-Service sshd -ErrorAction SilentlyContinue); description = "$($os.Description)" }) "$dir\before.json"
+}
+if ($remoteOk) {
+  try {
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Write-Host 'Installing OpenSSH Server from Windows Update, a few minutes...'; Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null }
+    $exe = 'C:\Windows\System32\OpenSSH\sshd.exe'
+    if (-not (Test-Path $exe)) { throw 'OpenSSH Server did not install (Windows Update needed)' }
+    $v = [version]((Get-Item $exe).VersionInfo.FileVersionRaw); if ($v -lt [version]'8.2') { throw "OpenSSH $v is too old: run Windows Update first" }
+    $cfg = "$env:ProgramData\ssh\sshd_config"
+    if (-not (Test-Path $cfg)) { Start-Service sshd; Start-Sleep 3; Stop-Service sshd }
+    $old = [IO.File]::ReadAllText($cfg)
+    if (-not (Test-Path "$cfg.before-otrujjah")) { [IO.File]::WriteAllText("$cfg.before-otrujjah", $old) }
+    [IO.File]::WriteAllText($cfg, (Edit-SshdConfig $old))
+    & $exe -t -f $cfg; if ($LASTEXITCODE -ne 0) { [IO.File]::WriteAllText($cfg, $old); throw 'SSH settings were not accepted; put back as they were' }
+    $line = "from=""$($K.subnet)"",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,expiry-time=""$($K.expires -replace '-','')"" $($K.pub)"
+    if ($me.admin) { $file = "$env:ProgramData\ssh\administrators_authorized_keys" } else { $file = "$($me.home)\.ssh\authorized_keys"; New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null }
+    $cur = ''; if (Test-Path $file) { $cur = [IO.File]::ReadAllText($file) }
+    [IO.File]::WriteAllText($file, (Edit-Keys $cur $line), (New-Object Text.UTF8Encoding $false))
+    $grant = @('*S-1-5-32-544:F', '*S-1-5-18:F'); if (-not $me.admin) { $grant += "*$($me.sid):F" }
+    & icacls.exe $file /inheritance:r /grant:r $grant /Q | Out-Null
+    if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null }
+    Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True -Profile Any -RemoteAddress LocalSubnet
+    Set-Service sshd -StartupType Automatic; Restart-Service sshd
+    $hk = @(((Get-Content "$env:ProgramData\ssh\ssh_host_ed25519_key.pub" -Raw).Trim() -split ' ')[0..1])
+  } catch { $err = "$_" }
+}
+$idkey = if ($hk.Count) { $hk[1] } else { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid }
+$id = Get-DeviceId $who.team $who.name $idkey $me.sid
+$dev = [pscustomobject]@{
+  v = 3; platform = 'win'; id = $id; person = (Get-Person4 $who.name $who.mobile4); name = $who.name; mobile4 = $who.mobile4; team = "$($who.team)"; title = $who.title; level = "$($who.level)"; reportsTo = $who.reportsTo
+  label = $who.label; kind = "$($who.kind)"; shared = $who.shared; host = $env:COMPUTERNAME; user = $me.user; sid = $me.sid; serial = $pc.serial; model = $pc.model; os = (Get-CimInstance Win32_OperatingSystem).Caption; admin = $me.admin
+  consent = [pscustomobject]@{ at = (Get-Date).ToString('s'); text = $K.consentVersion; remote = $remoteOk; chats = $chatsOk; wiki = [bool]$wiki }
+  hostkey = $hk; idkey = $idkey; sshExpires = $K.expires; error = $err }
+Save-Json $dev $record
+Save-Json ([pscustomobject]@{ id = $id; consent = $dev.consent; share = $share; wikiPath = $wiki }) $choices
+Set-CimInstance -Query 'SELECT * FROM Win32_OperatingSystem' -Property @{ Description = "Otrujjah: $($dev.name) ($($dev.team)) $($dev.label) $id" }
+[IO.File]::WriteAllText("$dir\remove.ps1", @'
+# Turns off what the Otrujjah command turned on, on this device.
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`""; return
+}
+$dir = "$env:ProgramData\Otrujjah"; $before = [IO.File]::ReadAllText("$dir\before.json") | ConvertFrom-Json
+$files = @("$env:ProgramData\ssh\administrators_authorized_keys") + @(Get-Item 'C:\Users\*\.ssh\authorized_keys' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+foreach ($f in $files) { if (Test-Path $f) { $t = @([IO.File]::ReadAllLines($f) | Where-Object { $_ -notmatch 'otrujjah-fleet\s*$' }); [IO.File]::WriteAllLines($f, [string[]]$t) } }
+Get-Item 'C:\Users\*\.otrujjah-team\device.json' -ErrorAction SilentlyContinue | Remove-Item
+if (Test-Path "$dir\devices") { Remove-Item "$dir\devices" -Recurse -Force }
+if (-not $before.sshd) { Stop-Service sshd -ErrorAction SilentlyContinue; Set-Service sshd -StartupType Disabled -ErrorAction SilentlyContinue; Disable-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue }
+else { Restart-Service sshd -ErrorAction SilentlyContinue }
+Set-CimInstance -Query 'SELECT * FROM Win32_OperatingSystem' -Property @{ Description = "$($before.description)" }
+Write-Host 'Done. Otrujjah remote access is off on this device.'
+'@, (New-Object Text.UTF8Encoding $true))
+[IO.File]::WriteAllText("$dir\Remove.cmd", "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0remove.ps1`"`r`npause`r`n")
+
+$body = $dev | Select-Object * | ConvertTo-Json -Depth 6 -Compress
+try { $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['Content-Type'] = 'application/json'; [void]$wc.UploadString("$($K.url)/e", $body); $sent = 'sent to IT' }
+catch { $p = "$($me.home)\Desktop\$id.json"; [IO.File]::WriteAllText($p, $body, (New-Object Text.UTF8Encoding $false)); $sent = "could not reach the IT Mac: send IT the file $p" }
+Write-Host ''; Write-Host "  $id" -ForegroundColor Green; Write-Host "  $sent"; if ($err) { Write-Host "  Remote access did not start: $err" -ForegroundColor Yellow }
+[void][Windows.Forms.MessageBox]::Show("$id`n`n$sent`n$err", 'Otrujjah')
