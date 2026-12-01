@@ -4,7 +4,7 @@
 # Undo at any time: C:\ProgramData\Otrujjah\Remove.cmd
 $ErrorActionPreference = 'Stop'
 $K = ConvertFrom-Json @'
-{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-wiki", "askWiki": ["Media", "Marketing"], "askChats": [], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
+{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-all", "askWiki": ["Media", "Marketing"], "askChats": ["Media", "Marketing"], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
 '@
 function Save-Json($obj, $path) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
@@ -46,7 +46,8 @@ function First-Prompt($file) {
 }
 # Folders that look like an LLM wiki: index.md + log.md together, not inside node_modules and the like.
 function Get-Wikis($userHome) {
-  $out = @()
+  $out = @(); $first = @()
+  try { $o = "$userHome\AppData\Roaming\obsidian\obsidian.json"; if (Test-Path $o) { $first = @((Read-Json $o).vaults.PSObject.Properties | ForEach-Object { $_.Value.path } | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) } } catch {}
   foreach ($base in 'Desktop','Documents','OneDrive','') {
     $b = Join-Path $userHome $base; if (-not (Test-Path $b)) { continue }
     $depth = 4; if ($base -eq '') { $depth = 2 }
@@ -54,7 +55,13 @@ function Get-Wikis($userHome) {
       Where-Object { $_.FullName -notmatch '\\(node_modules|AppData|\.git|\.claude)\\' -and (Test-Path (Join-Path $_.DirectoryName 'log.md')) } |
       ForEach-Object { $out += $_.DirectoryName }
   }
-  $out | Sort-Object -Unique
+  @($first) + @($out | Sort-Object -Unique | Where-Object { $first -notcontains $_ })
+}
+# A whole drive, home, Desktop or Documents is never a wiki: far more than the owner means to share.
+function Test-TooWide($path, $userHome) {
+  $p = [IO.Path]::GetFullPath($path).TrimEnd('\'); $h = $userHome.TrimEnd('\')
+  if ($p -match '^[A-Za-z]:$' -or $p -match '^\\\\[^\\]+\\[^\\]+$') { return $true }
+  @($h, "$h\Desktop", "$h\Documents", "$h\Downloads", "$h\OneDrive", "$h\OneDrive\Desktop", "$h\OneDrive\Documents", "$h\AppData", "$h\.claude", (Split-Path $h), $env:windir, $env:ProgramFiles, $env:ProgramData) -contains $p
 }
 # The person signed in at the screen (not always the admin who approved the window).
 function Get-Person($session = [Diagnostics.Process]::GetCurrentProcess().SessionId) {
@@ -169,9 +176,9 @@ $top = New-Object Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar
 function Agree($text) {   # Arabic window; No is the default
   [Windows.Forms.MessageBox]::Show($top, $text, 'Otrujjah', 'YesNo', 'Question', 'Button2', ([Windows.Forms.MessageBoxOptions]::RightAlign -bor [Windows.Forms.MessageBoxOptions]::RtlReading)) -eq 'Yes'
 }
-Write-Host ''; Write-Host 'Please answer the window that opens now.'
+Write-Host ''; Write-Host 'Please answer the windows that open now.'
 $remoteOk = Agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $($K.expires). الدخول ده تقنيًا يقدر يوصل لملفات الجهاز، ومش هيتفتح غير اللي وافقت عليه."
-$chatsOk = ($K.askChats -contains $who.team) -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها.')
+$chatsOk = ($K.askChats -contains $who.team) -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. هعلّم على اللي يخص الشغل (أقدر أعلّم على الكل وأشيل الخاص). اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها.')
 $wikiOk = ($K.askWiki -contains $who.team) -and (Agree 'اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك لبناء ويكي الفريق (هختار الفولدر بنفسي). هتتاخد صفحات النص بس، وتتنضّف من الأرقام والباسوردات، وتتحلل بـ Claude (سيرفرات بره مصر)، وهراجع اللي طلع منها قبل ما الفريق يشوفه.')
 
 $share = @()
@@ -181,15 +188,23 @@ if ($chatsOk) {
     $g = New-Object Windows.Forms.Form -Property @{ Text = 'اختار محادثات الشغل بس'; Width = 760; Height = 620; StartPosition = 'CenterScreen'; TopMost = $true; Font = (New-Object Drawing.Font 'Segoe UI', 10) }
     $list = New-Object Windows.Forms.CheckedListBox -Property @{ Left = 10; Top = 10; Width = 720; Height = 510; CheckOnClick = $true; HorizontalScrollbar = $true }
     $chats | ForEach-Object { [void]$list.Items.Add("$($_.date)   $($_.title)   ($($_.kb) KB)") }
-    $g.Controls.AddRange(@($list, (New-Object Windows.Forms.Button -Property @{ Text = 'تم'; Left = 10; Top = 532; Width = 120; Height = 34; DialogResult = 'OK' })))
+    $setAll = { param($on) for ($i = 0; $i -lt $list.Items.Count; $i++) { $list.SetItemChecked($i, $on) } }.GetNewClosure()
+    $all = New-Object Windows.Forms.Button -Property @{ Text = 'علّم الكل'; Left = 150; Top = 532; Width = 120; Height = 34 }; $all.Add_Click({ & $setAll $true }.GetNewClosure())
+    $none = New-Object Windows.Forms.Button -Property @{ Text = 'شيل الكل'; Left = 290; Top = 532; Width = 120; Height = 34 }; $none.Add_Click({ & $setAll $false }.GetNewClosure())
+    $g.Controls.AddRange(@($list, $all, $none, (New-Object Windows.Forms.Button -Property @{ Text = 'تم'; Left = 10; Top = 532; Width = 120; Height = 34; DialogResult = 'OK' })))
     if ($g.ShowDialog() -eq 'OK') { $share = @($list.CheckedIndices | ForEach-Object { $chats[$_].id }) }
   } else { [void][Windows.Forms.MessageBox]::Show('مفيش محادثات Claude Code على الجهاز ده') }
 }
-$wiki = ''
+$wikis = @()
 if ($wikiOk) {
   $found = @(Get-Wikis $me.home)
-  $dlg = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'اختار فولدر ويكي الشغل' }; if ($found.Count) { $dlg.SelectedPath = $found[0] }
-  if ($dlg.ShowDialog() -eq 'OK') { $wiki = $dlg.SelectedPath }
+  while ($true) {
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'اختار فولدر الويكي نفسه' }; if ($found.Count -gt $wikis.Count) { $dlg.SelectedPath = $found[$wikis.Count] }
+    if ($dlg.ShowDialog($top) -ne 'OK') { break }
+    if (Test-TooWide $dlg.SelectedPath $me.home) { [void][Windows.Forms.MessageBox]::Show($top, 'ده فولدر واسع أوي (الجهاز أو سطح المكتب كله). اختار فولدر الويكي نفسه.'); continue }
+    if ($wikis -notcontains $dlg.SelectedPath) { $wikis += $dlg.SelectedPath }
+    if (-not (Agree 'فيه فولدر ويكي تاني تحب تضيفه؟')) { break }
+  }
 }
 
 # C:\ProgramData\Otrujjah: only admins can change it, so the ID can't be edited by accident
@@ -235,10 +250,10 @@ $id = Get-DeviceId $who.team $who.name $idkey $me.sid
 $dev = [pscustomobject]@{
   v = 3; platform = 'win'; id = $id; person = (Get-Person4 $who.name $who.mobile4); name = $who.name; mobile4 = $who.mobile4; team = "$($who.team)"; title = $who.title; level = "$($who.level)"; reportsTo = $who.reportsTo
   label = $who.label; kind = "$($who.kind)"; shared = [bool]$who.shared; host = $env:COMPUTERNAME; user = $me.user; sid = $me.sid; serial = $pc.serial; model = $pc.model; os = (Get-CimInstance Win32_OperatingSystem).Caption; admin = $me.admin
-  consent = [pscustomobject]@{ at = (Get-Date).ToString('s'); text = $K.consentVersion; remote = $remoteOk; chats = $chatsOk; wiki = [bool]$wiki }
+  consent = [pscustomobject]@{ at = (Get-Date).ToString('s'); text = $K.consentVersion; remote = $remoteOk; chats = $chatsOk; wiki = [bool]$wikis.Count }
   hostkey = $hk; idkey = $idkey; sshExpires = $K.expires; error = $err }
 Save-Json $dev $record
-Save-Json ([pscustomobject]@{ id = $id; consent = $dev.consent; share = $share; wikiPath = $wiki }) $choices
+Save-Json ([pscustomobject]@{ id = $id; consent = $dev.consent; share = $share; wikiPaths = @($wikis) }) $choices
 Set-CimInstance -Query 'SELECT * FROM Win32_OperatingSystem' -Property @{ Description = "Otrujjah: $($dev.name) ($($dev.team)) $($dev.label) $id" }
 [IO.File]::WriteAllText("$dir\remove.ps1", @'
 # Turns off what the Otrujjah command turned on, on this device.
@@ -261,4 +276,5 @@ $body = $dev | Select-Object * | ConvertTo-Json -Depth 6 -Compress
 try { $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['Content-Type'] = 'application/json'; [void]$wc.UploadString("$($K.url)/e", $body); $sent = 'sent to IT' }
 catch { $p = "$($me.home)\Desktop\$id.json"; [IO.File]::WriteAllText($p, $body, (New-Object Text.UTF8Encoding $false)); $sent = "could not reach the IT Mac: send IT the file $p" }
 Write-Host ''; Write-Host "  $id" -ForegroundColor Green; Write-Host "  $sent"; if ($err) { Write-Host "  Remote access did not start: $err" -ForegroundColor Yellow }
-[void][Windows.Forms.MessageBox]::Show("$id`n`n$sent`n$err", 'Otrujjah')
+Write-Host "  Shared: $($share.Count) chat(s), $($wikis.Count) wiki folder(s)"
+[void][Windows.Forms.MessageBox]::Show("$id`n`n$sent`n$err`n`nشاركت: $($share.Count) محادثة، $($wikis.Count) فولدر ويكي", 'Otrujjah')

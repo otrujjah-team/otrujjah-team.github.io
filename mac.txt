@@ -5,7 +5,7 @@ otrujjah_setup() {
 # SSH on: key only, this account only, office network only, the key ends by itself on the date below. No files leave the Mac.
 # Undo at any time: open "/Library/Application Support/Otrujjah/remove.command"
 set -u
-PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet'; URL=http://192.168.1.113:8765; SUBNET=192.168.1.0/24; EXPIRES=2026-12-31; CONSENT=2026-12-01-wiki; ASKWIKI='Media|Marketing'; ASKCHATS=''; TEAMS=(Management Sales 'Customer Success' Production Media Marketing Tech)
+PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet'; URL=http://192.168.1.113:8765; SUBNET=192.168.1.0/24; EXPIRES=2026-12-31; CONSENT=2026-12-01-all; ASKWIKI='Media|Marketing'; ASKCHATS='Media|Marketing'; TEAMS=(Management Sales 'Customer Success' Production Media Marketing Tech)
 R="${OTJ_ROOT:-}"; H="${OTJ_HOME:-$HOME}"; SSHD="${OTJ_SSHD:-/usr/sbin/sshd}"
 DIR="$R/Library/Application Support/Otrujjah"; CONF="$R/etc/ssh/sshd_config.d/000-otrujjah.conf"
 
@@ -28,6 +28,12 @@ choose() {  # choose <variable> <question> <option>...
 }
 NAME_RE='^[A-Za-z]+([ .-]+[A-Za-z]+)+$'
 identity() {
+  local p="$DIR/devices/$sid.json" f; g() { plutil -extract "$1" raw -o - "$p" 2>/dev/null; }
+  if [ -r "$p" ] && [ "$(g v)" = 3 ]; then
+    name="$(g name)"; mobile="$(g mobile4)"; team="$(g team)"; title="$(g title)"; level="$(g level)"; boss="$(g reportsTo)"; label="$(g label)"; kind="$(g kind)"; shared="$(g shared)"
+    printf '\n  Last time: %s (mobile ...%s), %s, %s, %s, manager %s\n             %s (%s, shared account: %s), account %s\n' "$name" "$mobile" "$team" "$title" "$level" "${boss:--}" "$label" "$kind" "$shared" "$acct"
+    choose same "Use the same answers?" "Yes" "No, ask again"; [ "$same" = Yes ] && return
+  fi
   echo; echo "Otrujjah: who does this Mac belong to? (English letters)"
   while :; do
     ask name   "1/9  Full name, first and last" "$NAME_RE" "first and last name in English letters, like Sara Ahmed"
@@ -83,14 +89,20 @@ for (const d of ls(P)) for (const f of ls(P + '/' + d)) { const m = f.match(/^([
 L.sort((a, b) => b.t - a.t);
 const rows = L.map((x, i) => `${i + 1}.  ${new Date(x.t * 1000).toISOString().slice(0, 10)}   ${x.title}`);
 let out = '';
-if (rows.length) { const r = $.getenv('OTJ_PICK') ? $.getenv('OTJ_PICK').split(',').map(n => rows[n - 1]) : app.chooseFromList(rows, { withTitle: 'Otrujjah', withPrompt: 'علّم على محادثات الشغل بس (Cmd + ضغطة لأكتر من واحدة)', multipleSelectionsAllowed: true, emptySelectionAllowed: true });
+if (rows.length) { const r = $.getenv('OTJ_PICK') ? $.getenv('OTJ_PICK').split(',').map(n => rows[n - 1]) : app.chooseFromList(rows, { withTitle: 'Otrujjah', withPrompt: 'علّم على محادثات الشغل بس (Cmd + ضغطة لأكتر من واحدة)', multipleSelectionsAllowed: true, emptySelectionAllowed: true, defaultItems: $.getenv('OTJ_ALL') ? rows : [] });
   if (r) out = r.map(x => L[parseInt(x) - 1].id).join('\n'); }
 out;
 EOT
 }
-copy_wiki() {  # a copy of the .md pages only, kept in this account: over SSH macOS hides Desktop and Documents
-  rm -rf "$H/.otrujjah-team/wiki"; mkdir -p "$H/.otrujjah-team/wiki"
-  ( cd "$1" && find . -type d \( -name .git -o -name .claude -o -name .obsidian -o -name node_modules -o -name _local -o -name raw \) -prune -o -type f -name '*.md' -size -4096 -print0 | cpio -0pdm "$H/.otrujjah-team/wiki" 2>/dev/null )
+too_wide() {  # a whole disk, home, Desktop or Documents is never a wiki
+  local p="${1%/}"; case "$p" in ''|/Users|/Volumes|/System|/Library|/Applications|"$H"|"$H/Desktop"|"$H/Documents"|"$H/Downloads"|"$H/Library"|"$H/.claude") return 0;; esac
+  [ "$(dirname "$p")" = /Volumes ]
+}
+copy_wiki() {  # copy_wiki <folder> <number>: the .md pages only, kept in this account, because over SSH macOS hides Desktop and Documents
+  local to="$H/.otrujjah-team/wiki/$2-$(basename "$1")"; mkdir -p "$to"
+  ( cd "$1" 2>/dev/null && find . -type d \( -name .git -o -name .claude -o -name .obsidian -o -name node_modules -o -name _local -o -name raw \) -prune -o -type f -name '*.md' -size -4096 -print0 | cpio -0pdm "$to" 2>/dev/null )
+  local n; n="$(find "$to" -type f -name '*.md' | wc -l | tr -d ' ')"; echo "  $n page(s) from this folder"
+  [ "$n" -gt 0 ] || { rm -rf "$to"; echo "  If there should be pages: allow Terminal to open that folder (System Settings > Privacy & Security > Files and Folders), then run this again."; return 1; }
 }
 setup_ssh() {  # sets hk, or err
   echo; echo "Turning on remote access..."
@@ -134,17 +146,24 @@ echo; echo "Type this Mac's own login password (nothing shows while you type; it
 sudo -v || { echo "This account is not an admin on this Mac. Nothing was changed."; exit 1; }
 ( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) & keep=$!; trap 'kill $keep 2>/dev/null' EXIT
 facts; identity; hk=""; err=""; remote=false; chats=false; wiki=false; share="[]"
+rm -rf "$H/.otrujjah-team/wiki"   # what was shared before is asked again
 agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $EXPIRES. الدخول ده تقنيًا يقدر يوصل لملفات الحساب، ومش هيتفتح غير اللي وافقت عليه. أقدر ألغي في أي وقت." "Allow IT to reach this Mac remotely for setup until $EXPIRES?" && remote=true
 asked() { case "|$1|" in *"|$team|"*) return 0;; esac; return 1; }   # is this team asked yet?
 if asked "$ASKCHATS"; then
-  if agree "اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها." "Optional: share work chats that I tick myself?"; then
-    chats=true; share="[$(pick_chats | LC_ALL=C grep -E '^[0-9a-f-]{36}$' | sed 's/.*/"&"/' | paste -sd, -)]"
+  if agree "اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. هعلّم على اللي يخص الشغل (أقدر أعلّم على الكل وأشيل الخاص). اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها." "Optional: share work chats that I tick myself?"; then
+    chats=true; choose start "Start with" "none ticked" "all ticked, I take out the private ones"; [ "${start%% *}" = all ] && export OTJ_ALL=1
+    share="[$(pick_chats | LC_ALL=C grep -E '^[0-9a-f-]{36}$' | sed 's/.*/"&"/' | paste -sd, -)]"
   fi
 fi
 if asked "$ASKWIKI"; then
   if agree "اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك لبناء ويكي الفريق (هختار الفولدر بنفسي). هتتاخد صفحات النص بس، وتتنضّف من الأرقام والباسوردات، وتتحلل بـ Claude (سيرفرات بره مصر)، وهراجع اللي طلع منها قبل ما الفريق يشوفه." "Optional: share a work wiki folder that I choose?"; then
-    w="$(osascript -e 'POSIX path of (choose folder with prompt "اختار فولدر ويكي الشغل")' 2>/dev/null)"
-    [ -n "$w" ] && copy_wiki "$w" && wiki=true
+    n=0
+    while :; do
+      w="$(osascript -e 'POSIX path of (choose folder with prompt "اختار فولدر الويكي نفسه")' 2>/dev/null)"; [ -n "$w" ] || break
+      if too_wide "$w"; then echo; echo "  That is a whole disk, Desktop or Documents. Choose the wiki's own folder."; agree "نجرّب تاني؟" "Try again?" && continue; break; fi
+      n=$((n + 1)); copy_wiki "$w" "$n" && wiki=true
+      agree "فيه فولدر ويكي تاني تحب تضيفه؟" "Another wiki folder?" || break
+    done
   fi
 fi
 [ "$remote" = true ] && setup_ssh
@@ -154,10 +173,11 @@ err="$(printf '%s' "$err" | LC_ALL=C tr -cd 'A-Za-z0-9 .,;:-')"
 consent="{\"at\":\"$at\",\"text\":\"$CONSENT\",\"remote\":$remote,\"chats\":$chats,\"wiki\":$wiki}"
 rec="{\"v\":3,\"platform\":\"mac\",\"id\":\"$id\",\"person\":\"$person\",\"name\":\"$name\",\"mobile4\":\"$mobile\",\"team\":\"$team\",\"title\":\"$title\",\"level\":\"$level\",\"reportsTo\":\"$boss\",\"label\":\"$label\",\"kind\":\"$kind\",\"shared\":$shared,\"host\":\"$hostn\",\"user\":\"$acct\",\"sid\":\"$sid\",\"serial\":\"$serial\",\"model\":\"$model\",\"os\":\"$os\",\"admin\":true,\"consent\":$consent,\"hostkey\":$hkj,\"idkey\":\"$idkey\",\"sshExpires\":\"$EXPIRES\",\"error\":\"$err\"}"
 mkdir -p "$H/.otrujjah-team"; chmod 700 "$H/.otrujjah-team"
-printf '{"id":"%s","consent":%s,"share":%s,"wikiPath":""}\n' "$id" "$consent" "$share" > "$H/.otrujjah-team/device.json"
+printf '{"id":"%s","consent":%s,"share":%s,"wikiPaths":[]}\n' "$id" "$consent" "$share" > "$H/.otrujjah-team/device.json"
 [ -z "$hk" ] || printf '%s\n' "$rec" | sudo tee "$DIR/devices/$sid.json" >/dev/null
 if printf '%s' "$rec" | curl -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- "$URL/e" >/dev/null; then sent="sent to IT"
 else printf '%s' "$rec" > "$H/Desktop/$id.json"; sent="could not reach the IT Mac: send IT the file $id.json from the Desktop"; fi
+printf '\n  Shared: %s chat(s), %s wiki page(s)\n' "$(printf '%s' "$share" | grep -o '"' | wc -l | awk '{print $1/2}')" "$(find "$H/.otrujjah-team/wiki" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
 printf '\n  %s\n  %s\n' "$id" "$sent"; [ -z "$err" ] || echo "  Remote access did not start: $err"
 }
 otrujjah_setup
