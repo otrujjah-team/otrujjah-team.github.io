@@ -86,7 +86,7 @@ function first(p) { for (const l of text(p, 300000).split('\n')) { if (!l.includ
 const P = H + '/.claude/projects', L = [];
 for (const d of ls(P)) for (const f of ls(P + '/' + d)) { const m = f.match(/^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/); if (!m) continue;
   const t = fm.attributesOfItemAtPathError(`${P}/${d}/${f}`, null).objectForKey('NSFileModificationDate').timeIntervalSince1970; L.push({ id: m[1], t, title: titles[m[1]] || first(`${P}/${d}/${f}`) }); }
-L.sort((a, b) => b.t - a.t);
+L.sort((a, b) => b.t - a.t); for (let i = L.length - 1; i > 0; i--) if (L.findIndex(x => x.id === L[i].id) < i) L.splice(i, 1);   // one row per chat
 const rows = L.map((x, i) => `${i + 1}.  ${new Date(x.t * 1000).toISOString().slice(0, 10)}   ${x.title}`);
 let out = '';
 if (rows.length) { const r = $.getenv('OTJ_PICK') ? $.getenv('OTJ_PICK').split(',').map(n => rows[n - 1]) : app.chooseFromList(rows, { withTitle: 'Otrujjah', withPrompt: 'علّم على محادثات الشغل بس (Cmd + ضغطة لأكتر من واحدة)', multipleSelectionsAllowed: true, emptySelectionAllowed: true, defaultItems: $.getenv('OTJ_ALL') ? rows : [] });

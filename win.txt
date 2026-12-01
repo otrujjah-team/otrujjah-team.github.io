@@ -27,6 +27,7 @@ function Get-Chats($userHome, $appData) {
     Where-Object { $_.BaseName -match '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' } | Sort-Object LastWriteTime -Descending | ForEach-Object {
       $t = $titles[$_.BaseName]
       if (-not $t) { $t = First-Prompt $_.FullName }
+      if ($titles["seen $($_.BaseName)"]) { return }; $titles["seen $($_.BaseName)"] = 1   # one row per chat, newest copy first
       [pscustomobject]@{ id = $_.BaseName; date = $_.LastWriteTime.ToString('yyyy-MM-dd'); kb = [int]($_.Length / 1kb); title = $t }
     }
 }
