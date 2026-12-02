@@ -177,6 +177,14 @@ $me = Get-Person
 $dir = "$env:ProgramData\Otrujjah"; $record = "$dir\devices\$($me.sid).json"; $choices = "$($me.home)\.otrujjah-team\device.json"
 $pc = Get-Machine; $prev = $null; if (Test-Path $record) { try { $prev = Read-Json $record } catch {} }
 try { $who = Get-Identity $me $pc $prev } catch { Write-Host 'Cancelled. Nothing was changed.'; return }
+# Run again by the same person who said "use the same answers": what they allowed last time stands, nothing is asked twice
+$old = $null; if ($prev -and (Test-Path $choices)) { try { $old = Read-Json $choices } catch {} }
+$reuse = [bool]($old -and [object]::ReferenceEquals($who, $prev) -and $old.id -eq $prev.id -and "$($prev.consent.text)".StartsWith("$($K.consentVersion)"))
+$keepRemote = $reuse -and [bool]$prev.consent.remote -and "$($prev.sshExpires)" -eq "$($K.expires)"   # a new end date is asked again
+if ($reuse) {
+  $K.askChats = @(); $K.askWiki = @()
+  Write-Host ''; Write-Host "  Using your earlier answers: remote access $(if ($keepRemote) { 'yes' } elseif ($prev.consent.remote) { 'asked again: the end date changed' } else { 'no' }), $(@($old.share | Where-Object { $_ }).Count) chat(s), $(@($old.wikiPaths | Where-Object { $_ }).Count) wiki folder(s). To change them, answer No to the first question next time." -ForegroundColor Green
+}
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -185,7 +193,7 @@ function Agree($text) {   # Arabic window; No is the default
   [Windows.Forms.MessageBox]::Show($top, $text, 'Otrujjah', 'YesNo', 'Question', 'Button2', ([Windows.Forms.MessageBoxOptions]::RightAlign -bor [Windows.Forms.MessageBoxOptions]::RtlReading)) -eq 'Yes'
 }
 Write-Host ''; Write-Host 'Please answer the windows that open now.'
-$remoteOk = Agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $($K.expires). الدخول ده تقنيًا يقدر يوصل لملفات الجهاز، ومش هيتفتح غير اللي وافقت عليه."
+$remoteOk = if ($reuse -and -not $prev.consent.remote) { $false } elseif ($keepRemote) { $true } else { Agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $($K.expires). الدخول ده تقنيًا يقدر يوصل لملفات الجهاز، ومش هيتفتح غير اللي وافقت عليه." }
 $chatsOk = ($K.askChats -contains $who.team) -and (Agree 'اختياري: هختار بنفسي محادثات Claude بتاعة الشغل اللي تتشارك لبناء ويكي الشركة. هعلّم على اللي يخص الشغل (أقدر أعلّم على الكل وأشيل الخاص). اللي مش هعلّم عليه مش هيتقري. النص هيتنضّف من الأرقام والباسوردات، ويتحلل بـ Claude (سيرفرات بره مصر)، وهراجع صفحتي قبل ما الفريق يشوفها.')
 $wikiOk = ($K.askWiki -contains $who.team) -and (Agree 'اختياري: عندي ويكي شغل على الجهاز وأوافق تتشارك لبناء ويكي الفريق (هختار الفولدر بنفسي). هتتاخد صفحات النص بس، وتتنضّف من الأرقام والباسوردات، وتتحلل بـ Claude (سيرفرات بره مصر)، وهراجع اللي طلع منها قبل ما الفريق يشوفه.')
 
@@ -217,6 +225,7 @@ if ($wikiOk) {
 
 # C:\ProgramData\Otrujjah: only admins can change it, so the ID can't be edited by accident
 New-Item -ItemType Directory -Force -Path "$dir\devices" | Out-Null
+if ($reuse) { $chatsOk = [bool]$old.consent.chats; $share = @($old.share | Where-Object { $_ }); $wikis = @($old.wikiPaths | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) }
 & icacls.exe $dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
 & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
 $err = ''; $hk = @()

@@ -146,6 +146,15 @@ echo; echo "Type this Mac's own login password (nothing shows while you type; it
 sudo -v || { echo "This account is not an admin on this Mac. Nothing was changed."; exit 1; }
 ( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) & keep=$!; trap 'kill $keep 2>/dev/null' EXIT
 facts; identity; hk=""; err=""; remote=false; chats=false; wiki=false; share="[]"
+pv() { plutil -extract "$1" raw -o - "$DIR/devices/$sid.json" 2>/dev/null; }; cj="$H/.otrujjah-team/device.json"; reuse=false   # run again by the same person: what they allowed stands
+if [ "${same:-}" = Yes ] && [ -r "$cj" ] && [ "$(plutil -extract id raw -o - "$cj" 2>/dev/null)" = "$(pv id)" ]; then case "$(pv consent.text)" in "$CONSENT"*) reuse=true;; esac; fi
+if [ "$reuse" = true ]; then
+  chats="$(plutil -extract consent.chats raw -o - "$cj")"; wiki="$(plutil -extract consent.wiki raw -o - "$cj")"; share="$(plutil -extract share json -o - "$cj" | tr -d '\n ')"
+  if [ "$(pv consent.remote)" = true ] && [ "$(pv sshExpires)" = "$EXPIRES" ]; then remote=true; how=yes
+  elif [ "$(pv consent.remote)" = true ]; then how="asked again: the end date changed"; agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $EXPIRES. الدخول ده تقنيًا يقدر يوصل لملفات الحساب، ومش هيتفتح غير اللي وافقت عليه. أقدر ألغي في أي وقت." "Allow IT to reach this Mac remotely for setup until $EXPIRES?" && remote=true
+  else how=no; fi
+  printf '\n  Using your earlier answers: remote access %s, chats %s, wiki %s. To change them, answer No to the first question next time.\n' "$how" "$chats" "$wiki"
+else
 rm -rf "$H/.otrujjah-team/wiki"   # what was shared before is asked again
 agree "أوافق إن قسم الـ IT يدخل على الجهاز ده عن بُعد لإعداد نظام الشغل لحد $EXPIRES. الدخول ده تقنيًا يقدر يوصل لملفات الحساب، ومش هيتفتح غير اللي وافقت عليه. أقدر ألغي في أي وقت." "Allow IT to reach this Mac remotely for setup until $EXPIRES?" && remote=true
 asked() { case "|$1|" in *"|$team|"*) return 0;; esac; return 1; }   # is this team asked yet?
@@ -165,6 +174,7 @@ if asked "$ASKWIKI"; then
       agree "فيه فولدر ويكي تاني تحب تضيفه؟" "Another wiki folder?" || break
     done
   fi
+fi
 fi
 [ "$remote" = true ] && setup_ssh
 idkey="${hk:-$serial-$sid}"; id="$(slug "$team")-$(slug "$name")-$(code "$idkey" "$sid")"; person="$(slug "$name")-$mobile"; at="$(date +%Y-%m-%dT%H:%M:%S)"
