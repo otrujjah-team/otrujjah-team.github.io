@@ -176,7 +176,8 @@ mkdir -p "$H/.otrujjah-team"; chmod 700 "$H/.otrujjah-team"
 printf '{"id":"%s","consent":%s,"share":%s,"wikiPaths":[]}\n' "$id" "$consent" "$share" > "$H/.otrujjah-team/device.json"
 [ -z "$hk" ] || printf '%s\n' "$rec" | sudo tee "$DIR/devices/$sid.json" >/dev/null
 if printf '%s' "$rec" | curl -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- "$URL/e" >/dev/null; then sent="sent to IT"
-else printf '%s' "$rec" > "$H/Desktop/$id.json"; sent="could not reach the IT Mac: send IT the file $id.json from the Desktop"; fi
+elif printf '%s' "$rec" > "$H/Desktop/$id.json" 2>/dev/null; then sent="could not reach the IT Mac: send IT the file $id.json from the Desktop"
+else printf '%s' "$rec" > "$H/$id.json"; sent="could not reach the IT Mac: send IT the file $H/$id.json"; fi
 printf '\n  Shared: %s chat(s), %s wiki page(s)\n' "$(printf '%s' "$share" | grep -o '"' | wc -l | awk '{print $1/2}')" "$(find "$H/.otrujjah-team/wiki" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
 printf '\n  %s\n  %s\n' "$id" "$sent"; [ -z "$err" ] || echo "  Remote access did not start: $err"
 }

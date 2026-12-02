@@ -3,6 +3,10 @@
 # 4. SSH is turned on: key only, office network only, ends by itself on the date below. No files leave the PC.
 # Undo at any time: C:\ProgramData\Otrujjah\Remove.cmd
 $ErrorActionPreference = 'Stop'
+trap {   # any stop shows where, and leaves it for IT
+  $m = "$_`n$($_.InvocationInfo.PositionMessage)"; try { [IO.File]::WriteAllText("$env:ProgramData\Otrujjah-last-error.txt", $m) } catch {}
+  Write-Host ''; Write-Host "Stopped: $m" -ForegroundColor Red; Write-Host "Send IT this, or the file $env:ProgramData\Otrujjah-last-error.txt"; break
+}
 $K = ConvertFrom-Json @'
 {"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-all", "askWiki": ["Media", "Marketing"], "askChats": ["Media", "Marketing"], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
 '@
@@ -278,7 +282,13 @@ Write-Host 'Done. Otrujjah remote access is off on this device.'
 
 $body = $dev | Select-Object * | ConvertTo-Json -Depth 6 -Compress
 try { $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['Content-Type'] = 'application/json'; [void]$wc.UploadString("$($K.url)/e", $body); $sent = 'sent to IT' }
-catch { $p = "$($me.home)\Desktop\$id.json"; [IO.File]::WriteAllText($p, $body, (New-Object Text.UTF8Encoding $false)); $sent = "could not reach the IT Mac: send IT the file $p" }
+catch {   # OneDrive often moves the Desktop, so try the places it can be, then this folder
+  $p = $null
+  foreach ($folder in @("$($me.home)\Desktop", "$($me.home)\OneDrive\Desktop", [Environment]::GetFolderPath('Desktop'), $dir)) {
+    if ($folder -and (Test-Path -LiteralPath $folder)) { try { $p = Join-Path $folder "$id.json"; [IO.File]::WriteAllText($p, $body, (New-Object Text.UTF8Encoding $false)); break } catch { $p = $null } }
+  }
+  $sent = if ($p) { "could not reach the IT Mac: send IT the file $p" } else { 'could not reach the IT Mac and could not save the file: tell IT' }
+}
 Write-Host ''; Write-Host "  $id" -ForegroundColor Green; Write-Host "  $sent"; if ($err) { Write-Host "  Remote access did not start: $err" -ForegroundColor Yellow }
 Write-Host "  Shared: $($share.Count) chat(s), $($wikis.Count) wiki folder(s)"
 [void][Windows.Forms.MessageBox]::Show("$id`n`n$sent`n$err`n`nشاركت: $($share.Count) محادثة، $($wikis.Count) فولدر ويكي", 'Otrujjah')
