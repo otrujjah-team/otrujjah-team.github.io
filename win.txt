@@ -8,7 +8,7 @@ trap {   # any stop shows where, and leaves it for IT
   Write-Host ''; Write-Host "Stopped: $m" -ForegroundColor Red; Write-Host "Send IT this, or the file $env:ProgramData\Otrujjah-last-error.txt"; break
 }
 $K = ConvertFrom-Json @'
-{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-all", "askWiki": ["Media", "Marketing", "Sales"], "askChats": ["Media", "Marketing", "Sales"], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
+{"teams": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "subnet": "192.168.1.0/24", "expires": "2026-12-31", "consentVersion": "2026-12-01-all", "askWiki": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "askChats": ["Management", "Sales", "Customer Success", "Production", "Media", "Marketing", "Tech"], "site": "https://otrujjah-team.github.io", "pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjx2xOl5sxMlaQKxTn7MJMNMIpHTfO1PF8OKhhC7dGQ otrujjah-fleet", "url": "http://192.168.1.113:8765"}
 '@
 function Save-Json($obj, $path) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
